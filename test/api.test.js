@@ -47,3 +47,14 @@ test('usage API filters by service and date and rejects reversed dates', async (
     assert.match((await invalid.json()).error, /on or before/);
   });
 });
+
+test('usage API returns the negative cost entry details for the selected date', async () => {
+  await withServer(async base => {
+    const response = await fetch(`${base}/api/usage?service=search&from=2026-10-09&to=2026-10-09`);
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(data.dataQuality.negativeCostEntries, [
+      { date: '2026-10-09', service: 'search', costUsd: -130.28 },
+    ]);
+  });
+});

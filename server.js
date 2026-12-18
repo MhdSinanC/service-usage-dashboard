@@ -102,6 +102,9 @@ function getUsage(params) {
       duplicateRowsRemoved: dataset.duplicateRowsRemoved,
       missingLatencyRows: rowsMissingLatency,
       negativeCostRows,
+      negativeCostEntries: filtered
+        .filter(row => Number(row.cost_usd) < 0)
+        .map(row => ({ date: row.date, service: row.service, costUsd: Number(row.cost_usd) })),
     },
     rows: filtered,
   };
@@ -130,7 +133,7 @@ function createServer() {
 }
 
 if (require.main === module) {
-  createServer().listen(PORT, () => console.log(`Service Usage Dashboard running at http://localhost:${PORT}`));
+  createServer().listen(PORT, '0.0.0.0', () => console.log(`Service Usage Dashboard running at http://localhost:${PORT}`));
 }
 
 module.exports = { createServer, getUsage };
