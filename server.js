@@ -1,16 +1,10 @@
-const http = require('node:http');
+const express = require('express');
 const fs = require('node:fs');
 const path = require('node:path');
-const { URL } = require('node:url');
 
 const ROOT = __dirname;
+const DIST = path.join(ROOT, 'dist');
 const PORT = Number(process.env.PORT) || 3000;
-const MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-};
 
 function loadUsage() {
   const input = JSON.parse(fs.readFileSync(path.join(ROOT, 'service-usage.json'), 'utf8'));
@@ -19,7 +13,6 @@ function loadUsage() {
   const rows = [];
 
   for (const source of input) {
-    // Service names are labels, so normalize casing before filtering/grouping.
     const row = { ...source, service: String(source.service).trim().toLowerCase() };
     const key = JSON.stringify(row);
     if (seen.has(key)) {
@@ -35,11 +28,6 @@ function loadUsage() {
 }
 
 const dataset = loadUsage();
-
-function json(res, status, value) {
-  res.writeHead(status, { 'Content-Type': MIME_TYPES['.json'], 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(value));
-}
 
 function getUsage(params) {
   const serviceFilter = (params.get('service') || 'all').trim().toLowerCase();
@@ -88,20 +76,20 @@ function getUsage(params) {
     errorRate: row.requests ? row.errors / row.requests : 0,
   })).sort((a, b) => b.errorRate - a.errorRate);
   const worst = serviceRows[0] || null;
-  const rowsMissingLatency = filtered.filter(row => row.p95_ms == null).length;
-  const negativeCostRows = filtered.filter(row => Number(row.cost_usd) < 0).length;
 
   return {
     filters: { service: serviceFilter, from, to, q: search },
     summary: { requests, errors, errorRate: requests ? errors / requests : 0, cost },
     services: allServices,
     serviceSummary: serviceRows,
-    daily: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(row => ({ ...row, errorRate: row.requests ? row.errors / row.requests : 0 })),
+    daily: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(row => ({
+      ...row,
+      errorRate: row.requests ? row.errors / row.requests : 0,
+    })),
     insight: worst ? { type: 'highest-error-rate', service: worst.service, errorRate: worst.errorRate } : null,
     dataQuality: {
       duplicateRowsRemoved: dataset.duplicateRowsRemoved,
-      missingLatencyRows: rowsMissingLatency,
-      negativeCostRows,
+      missingLatencyRows: filtered.filter(row => row.p95_ms == null).length,
       negativeCostEntries: filtered
         .filter(row => Number(row.cost_usd) < 0)
         .map(row => ({ date: row.date, service: row.service, costUsd: Number(row.cost_usd) })),
@@ -110,30 +98,34 @@ function getUsage(params) {
   };
 }
 
-function createServer() {
-  return http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
 
-  if (url.pathname === '/api/usage') {
-    const result = getUsage(url.searchParams);
-    if (result.error) return json(res, 400, { error: result.error });
-    return json(res, 200, result);
-  }
-
-  const requestedPath = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
-  const filePath = path.resolve(ROOT, `.${requestedPath}`);
-  if (!filePath.startsWith(`${ROOT}${path.sep}`)) return json(res, 403, { error: 'Forbidden.' });
-
-  fs.readFile(filePath, (error, contents) => {
-    if (error) return json(res, 404, { error: 'Not found.' });
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[path.extname(filePath)] || 'application/octet-stream' });
-    res.end(contents);
+  app.get('/api/usage', (req, res) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(req.query)) {
+      if (typeof value === 'string') params.set(key, value);
+    }
+    const result = getUsage(params);
+    if (result.error) return res.status(400).json({ error: result.error });
+    res.set('Cache-Control', 'no-store').json(result);
   });
+
+  app.use(express.static(DIST));
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && req.accepts('html')) {
+      const entry = fs.existsSync(path.join(DIST, 'index.html')) ? DIST : ROOT;
+      return res.sendFile(path.join(entry, 'index.html'));
+    }
+    next();
   });
+
+  return app;
 }
 
 if (require.main === module) {
-  createServer().listen(PORT, '0.0.0.0', () => console.log(`Service Usage Dashboard running at http://localhost:${PORT}`));
+  createApp().listen(PORT, '0.0.0.0', () => console.log(`Service Usage Dashboard running at http://localhost:${PORT}`));
 }
 
-module.exports = { createServer, getUsage };
+module.exports = { createApp, getUsage };
